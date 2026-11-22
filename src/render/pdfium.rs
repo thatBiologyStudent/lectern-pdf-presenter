@@ -666,12 +666,20 @@ fn remove_row_padding(raw: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
 
+    /// PDFium's `FPDF_GetLastError` is process-global; serialize tests that call PDFium
+    /// (the real app only ever calls PDFium from the single render thread).
+    fn pdfium_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn test_data(name: &str) -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name)
     }
 
     #[test]
     fn locked_pdf_needs_the_right_password() {
+        let _guard = pdfium_lock();
         let pdfium = instance().expect("PDFium should load");
         let path = test_data("locked.pdf");
         assert!(matches!(
@@ -690,6 +698,7 @@ mod tests {
     /// labels Beamer writes (the frame number on every page of a frame).
     #[test]
     fn test_decks_open() {
+        let _guard = pdfium_lock();
         let pdfium = instance().expect("PDFium should load");
         let decks: [(&str, u16, f32, &[&str]); 4] = [
             ("overlays.pdf", 12, 16.0 / 9.0, &["1", "2", "2", "2", "3", "4", "4", "5", "5", "5", "5", "6"]),
@@ -749,6 +758,7 @@ mod tests {
 
     #[test]
     fn titles_of_the_test_decks() {
+        let _guard = pdfium_lock();
         let pdfium = instance().expect("PDFium should load");
         let deck = |name: &str| {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/decks").join(name);
@@ -768,6 +778,7 @@ mod tests {
 
     #[test]
     fn unlocked_pdf_opens_without_password() {
+        let _guard = pdfium_lock();
         let pdfium = instance().expect("PDFium should load");
         let doc = open(pdfium, &test_data("plain.pdf"), None).expect("opens");
         assert_eq!(page_count(&doc), 2);
@@ -775,6 +786,7 @@ mod tests {
 
     #[test]
     fn non_pdf_is_a_format_error() {
+        let _guard = pdfium_lock();
         let pdfium = instance().expect("PDFium should load");
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         match open(pdfium, &path, None) {
@@ -788,6 +800,7 @@ mod tests {
 
     #[test]
     fn pdfium_loads() {
+        let _guard = pdfium_lock();
         // Requires scripts/fetch-pdfium.* to have been run.
         if let Err(err) = instance() {
             panic!("{err}");
@@ -798,6 +811,7 @@ mod tests {
     /// Once the byte order was silently RGBA, which turned blue themes orange.
     #[test]
     fn renders_in_bgra_byte_order() {
+        let _guard = pdfium_lock();
         let pdfium = instance().expect("PDFium");
         let mut document = pdfium.create_new_pdf().expect("new PDF");
         let size = PdfPagePaperSize::from_points(PdfPoints::new(100.0), PdfPoints::new(100.0));
@@ -831,6 +845,7 @@ mod tests {
 
     #[test]
     fn render_thread_round_trip() {
+        let _guard = pdfium_lock();
         let (tx, rx) = crossbeam_channel::unbounded();
         let renderer = Renderer::start(move |reply| {
             let _ = tx.send(reply);
