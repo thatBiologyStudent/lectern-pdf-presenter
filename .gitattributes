@@ -1,0 +1,4 @@
+# Test PDFs must be stored byte for byte.
+*.pdf binary
+# Shell scripts must keep LF endings to run on Linux/macOS.
+*.sh text eol=lf
