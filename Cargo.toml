@@ -28,3 +28,6 @@ winit = "0.30.13"
 [target.'cfg(windows)'.dependencies]
 # Monitor names ("DELL U2419H") and built-in/mirrored detection for the monitor picker; the title bar colour.
 windows-sys = { version = "0.61", features = ["Win32_Devices_Display", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

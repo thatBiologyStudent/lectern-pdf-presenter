@@ -13,6 +13,18 @@ fn main() {
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
 
+    #[cfg(windows)]
+    if os == "windows" {
+        println!("cargo:rerun-if-changed=assets/lectern.ico");
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon("assets/lectern.ico")
+            .set("ProductName", "Lectern")
+            .set("FileDescription", "Lectern PDF Presenter");
+        if let Err(err) = res.compile() {
+            println!("cargo:warning=Could not embed Windows icon/resources: {err}");
+        }
+    }
+
     let (plat_os, sub_dir, file_name) = match os.as_str() {
         "windows" => ("win", "bin", "pdfium.dll"),
         "linux" => ("linux", "lib", "libpdfium.so"),
