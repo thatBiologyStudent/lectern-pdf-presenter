@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Lectern
+Comment=Dual-screen PDF presenter for Beamer and slides
+Exec=lectern %f
+Icon=lectern
+Terminal=false
+Categories=Office;Presentation;Viewer;
+MimeType=application/pdf;

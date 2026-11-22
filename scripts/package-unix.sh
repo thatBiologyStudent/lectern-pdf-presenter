@@ -36,6 +36,9 @@ case "$platform" in
         cp "$root/vendor/pdfium/linux-x64/lib/libpdfium.so" "$pkg/libpdfium.so"
         cp "$root/vendor/pdfium/linux-x64/LICENSE" "$pkg/LICENSE-PDFIUM.txt"
         cp "$root/assets/lectern.png" "$pkg/lectern.png"
+        cp "$root/packaging/linux/lectern.desktop" "$pkg/lectern.desktop"
+        cp "$root/packaging/linux/install.sh" "$pkg/install.sh"
+        chmod +x "$pkg/install.sh"
         cp "$root/README.md" "$pkg/README.md"
         out="$dist/lectern-$version-linux-x64.tar.gz"
         rm -f "$out"
@@ -70,6 +73,21 @@ case "$platform" in
     <string>APPL</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>PDF Document</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.adobe.pdf</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>
 EOF

@@ -86,7 +86,7 @@ jobs:
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/package-windows.ps1
+        run: ./scripts/package-windows.ps1 -RequireInstaller
 
       - name: Package (Linux / macOS)
         if: runner.os != 'Windows'
