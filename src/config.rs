@@ -369,8 +369,14 @@ mod tests {
             ..PdfOptions::default()
         };
         assert!(s.set_pdf_options(r"C:\A.pdf", o.clone()));
-        assert!(!s.set_pdf_options(r"c:\a.pdf", o.clone()), "same file, other case");
-        assert_eq!(s.pdf_options(r"c:\a.pdf"), o);
+        if cfg!(any(windows, target_os = "macos")) {
+            assert!(!s.set_pdf_options(r"c:\a.pdf", o.clone()), "same file, other case");
+            assert_eq!(s.pdf_options(r"c:\a.pdf"), o);
+        } else {
+            assert!(!s.set_pdf_options(r"C:\A.pdf", o.clone()), "same file");
+            assert_eq!(s.pdf_options(r"C:\A.pdf"), o);
+            assert_eq!(s.pdf_options(r"c:\a.pdf"), PdfOptions::default());
+        }
         assert!(s.set_pdf_options(r"C:\A.pdf", PdfOptions::default()));
         assert!(s.pdfs.is_empty());
         assert_eq!(s.pdf_options("other.pdf"), PdfOptions::default());
