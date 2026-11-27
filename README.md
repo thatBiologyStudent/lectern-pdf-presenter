@@ -56,7 +56,7 @@ Lectern replaces tools like `pdfpc` with a lightweight native GPU-rendered prese
 
 ### Markdown Notes & Prepare Mode
 - **Sidecar Markdown notes (`<talk>.notes.md`):** Write and format speaker notes per logical slide — or per individual overlay step (`## 5, step 2`) — right inside Lectern.
-- **Prepare mode:** Slide thumbnail strip, Markdown editor with formatting toolbar (`B`, `I`, `H`, lists), live Formatted preview, and 1-second atomic autosave.
+- **Prepare mode:** Slide thumbnail strip, Markdown editor with formatting toolbar (`B`, `I`, `H`, lists), live Formatted preview, and 1-second atomic autosave. A sharp slide magnifier (`Ctrl` + mouse wheel or the − / + bar), and a resizable thumbnail strip and slide / notes split.
 - **Live external editing & deck resilience:** Watches `<talk>.notes.md` for external edits, re-matches notes by slide title if slide numbers shift after recompiling, and lists unmatched notes under **Orphaned notes** so nothing is lost.
 - **Safe during talks:** Notes are locked during a live presentation (click the lock icon to unlock) and editable during rehearsals.
 
@@ -130,6 +130,8 @@ Shown specifically on overlay step 2 of slide 2.
 
 - Headings use `## <label> · <title>` (or `## <label>, step <n> · <title>` for per-overlay notes).
 - Supported formatting: `#`/`###` headings, `**bold**` (highlighted), `*italic*`, `` `inline code` ``, fenced code blocks, bullet/numbered lists, blockquotes (`>`), and `---` rules.
+- **Zoom into a slide:** hold `Ctrl` and turn the mouse wheel over the slide (or use the **− / +** bar in its corner), drag to move around, double-click to see the whole slide again.
+- **Make room:** drag the edge of the thumbnail strip, or the line between the slide and the notes; Lectern remembers both.
 
 ## Troubleshooting
 

@@ -3,7 +3,8 @@
 //! and next slide in the presenter view), on a plain background.
 //!
 //! Each slide is drawn with a full-screen triangle restricted by the viewport to its
-//! letterbox rectangle, so no vertex buffer is needed.
+//! letterbox rectangle, so no vertex buffer is needed. A [`Crop`] per slide (a uniform
+//! with a dynamic offset) shows only part of the texture: Prepare mode's magnifier.
 
 use super::Gpu;
 
@@ -31,17 +32,50 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 @group(0) @binding(0) var slide_texture: texture_2d<f32>;
 @group(0) @binding(1) var slide_sampler: sampler;
 
+// The part of the texture shown: x, y, width, height as fractions.
+struct Crop {
+    rect: vec4<f32>,
+};
+@group(1) @binding(0) var<uniform> crop: Crop;
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    return textureSample(slide_texture, slide_sampler, in.uv);
+    return textureSample(slide_texture, slide_sampler, crop.rect.xy + in.uv * crop.rect.zw);
 }
 ";
 
-/// The render pipeline for drawing slides. One per swapchain format, shared by windows.
+/// The part of a texture to show, as fractions of its width and height.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Crop {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Crop {
+    /// All of it.
+    pub const FULL: Crop = Crop {
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+    };
+}
+
+/// How many slides one draw call draws (Prepare mode: the large slide plus its visible
+/// thumbnails; further ones aren't drawn).
+const CROP_SLOTS: u64 = 64;
+
+/// The render pipeline for drawing slides. One per window.
 pub struct SlidePass {
     pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// The crops of one draw, one per `crop_stride` bytes, bound with a dynamic offset.
+    crop_buffer: wgpu::Buffer,
+    crop_bind_group: wgpu::BindGroup,
+    crop_stride: u64,
 }
 
 /// A slide image on the GPU, ready to draw.
@@ -93,9 +127,42 @@ impl SlidePass {
             ],
         });
 
+        let crop_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("slide crop layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(16),
+                },
+                count: None,
+            }],
+        });
+        let crop_stride = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(16);
+        let crop_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("slide crops"),
+            size: crop_stride * CROP_SLOTS,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let crop_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("slide crop bind group"),
+            layout: &crop_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &crop_buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(16),
+                }),
+            }],
+        });
+
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("slide pipeline layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
+            bind_group_layouts: &[Some(&bind_group_layout), Some(&crop_layout)],
             immediate_size: 0,
         });
 
@@ -140,6 +207,9 @@ impl SlidePass {
             pipeline,
             bind_group_layout,
             sampler,
+            crop_buffer,
+            crop_bind_group,
+            crop_stride,
         }
     }
 
@@ -227,11 +297,24 @@ impl SlidePass {
     /// the black and white screen). Areas must lie inside the target.
     pub fn draw(
         &self,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         background: wgpu::Color,
         slides: &[SlideDraw],
     ) {
+        // The crops go into the buffer before the pass (written at the next submit, ahead
+        // of this encoder's commands). Slides past CROP_SLOTS aren't drawn.
+        let slots = slides.len().min(CROP_SLOTS as usize);
+        if slots > 0 {
+            let mut bytes = vec![0_u8; (self.crop_stride * slots as u64) as usize];
+            for (k, slide) in slides.iter().take(slots).enumerate() {
+                let c = slide.crop;
+                let at = k * self.crop_stride as usize;
+                bytes[at..at + 16].copy_from_slice(bytemuck::cast_slice(&[c.x, c.y, c.width, c.height]));
+            }
+            queue.write_buffer(&self.crop_buffer, 0, &bytes);
+        }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("slide pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -250,13 +333,18 @@ impl SlidePass {
         });
 
         pass.set_pipeline(&self.pipeline);
-        for slide in slides {
-            let (texture, area) = (slide.texture, slide.area);
-            let Some(rect) =
-                letterbox(texture.width as f32, texture.height as f32, area.width, area.height)
-            else {
+        for (k, slide) in slides.iter().enumerate().take(slots) {
+            let (texture, area, crop) = (slide.texture, slide.area, slide.crop);
+            // The shown part keeps its own shape (a crop of the same shape as the page).
+            let Some(rect) = letterbox(
+                texture.width as f32 * crop.width,
+                texture.height as f32 * crop.height,
+                area.width,
+                area.height,
+            ) else {
                 continue;
             };
+            pass.set_bind_group(1, &self.crop_bind_group, &[(k as u64 * self.crop_stride) as u32]);
             pass.set_viewport(
                 (area.x + rect.x) as f32,
                 (area.y + rect.y) as f32,
@@ -271,10 +359,12 @@ impl SlidePass {
     }
 }
 
-/// One slide to draw: `texture` letterboxed and centred in `area` (physical pixels).
+/// One slide to draw: the `crop` of `texture`, letterboxed and centred in `area`
+/// (physical pixels).
 pub struct SlideDraw<'a> {
     pub texture: &'a SlideTexture,
     pub area: PixelRect,
+    pub crop: Crop,
 }
 
 /// A rectangle in physical pixels.

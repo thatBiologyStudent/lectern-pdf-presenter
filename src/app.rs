@@ -14,7 +14,7 @@ use winit::monitor::MonitorHandle;
 use winit::window::{Fullscreen, Window, WindowId, WindowLevel};
 
 use crate::gpu::egui_layer::{EguiFrame, EguiLayer};
-use crate::gpu::slide_pass::{BAR_COLOR, PixelRect, SlideDraw, SlidePass, SlideTexture, letterbox};
+use crate::gpu::slide_pass::{BAR_COLOR, Crop, PixelRect, SlideDraw, SlidePass, SlideTexture, letterbox};
 use crate::gpu::{Gpu, WindowSurface};
 use crate::config::{PdfOptions, Settings};
 use crate::input::{Action, KeyInput};
@@ -487,7 +487,7 @@ const PRESENTER_BACKGROUND: wgpu::Color = wgpu::Color {
 
 /// A place in a window where a page is drawn: the whole beamer window, or the current /
 /// next slide in the presenter view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Slot {
     page: u16,
     /// Which part of the page: the slide or notes half of a page with Beamer notes, else
@@ -498,6 +498,41 @@ struct Slot {
     next: bool,
     /// Physical pixels.
     area: PixelRect,
+    /// Prepare mode's magnifier: the part of the page shown, and how much bigger the page
+    /// is rendered for it (1 = fitted).
+    crop: Crop,
+    zoom: f32,
+}
+
+/// Prepare mode's magnifier renders the page at most this many pixels across or down.
+const MAX_ZOOM_PIXELS: f32 = 4096.0;
+
+impl Slot {
+    /// A slot showing all of `page` (no magnifier).
+    fn new(page: u16, part: Part, next: bool, area: PixelRect) -> Self {
+        Self {
+            page,
+            part,
+            next,
+            area,
+            crop: Crop::FULL,
+            zoom: 1.0,
+        }
+    }
+
+    /// The size the page is rendered at for this slot: the area, times the zoom (capped).
+    fn render_area(&self) -> PixelRect {
+        if self.zoom <= 1.0 {
+            return self.area;
+        }
+        let (w, h) = (self.area.width as f32, self.area.height as f32);
+        let zoom = self.zoom.min(MAX_ZOOM_PIXELS / w.max(1.0)).min(MAX_ZOOM_PIXELS / h.max(1.0)).max(1.0);
+        PixelRect {
+            width: (w * zoom).round() as u32,
+            height: (h * zoom).round() as u32,
+            ..self.area
+        }
+    }
 }
 
 /// The texture currently shown, and what it was rendered for (the page render it was cut
@@ -690,6 +725,11 @@ pub struct App {
     /// notes) whose "Delete" waits for confirmation.
     prepare_orphans: bool,
     prepare_delete: Option<usize>,
+    /// Prepare mode's magnifier on the large slide (back to the whole slide on another
+    /// slide).
+    prepare_zoom: prepare::SlideZoom,
+    /// The slide / notes split or the list width was dragged and isn't saved yet.
+    prepare_sizes_unsaved: bool,
     /// When to look at the notes file after the watcher reported a change.
     notes_check_at: Option<Instant>,
     /// When to look at the PDF after the watcher reported a change (hot reload), and how
@@ -806,6 +846,8 @@ impl App {
             prepare_step: None,
             prepare_orphans: false,
             prepare_delete: None,
+            prepare_zoom: prepare::SlideZoom::default(),
+            prepare_sizes_unsaved: false,
             notes_check_at: None,
             pdf_check_at: None,
             pdf_retries: 0,
@@ -1761,17 +1803,17 @@ impl App {
         if w.role == Role::Audience {
             // While frozen, the beamer keeps its page and the presenter browses on.
             let size = w.surface.size();
-            w.slots = vec![Slot {
-                page: audience_page,
-                part: slide_part,
-                next: false,
-                area: PixelRect {
+            w.slots = vec![Slot::new(
+                audience_page,
+                slide_part,
+                false,
+                PixelRect {
                     x: 0,
                     y: 0,
                     width: size.width,
                     height: size.height,
                 },
-            }];
+            )];
         }
         self.fill_slots(i, None);
         self.update_wanted();
@@ -1794,7 +1836,7 @@ impl App {
         w.shown.resize_with(w.slots.len(), || None);
         let mut changed = false;
         for (k, slot) in w.slots.iter().enumerate() {
-            let Some(request) = Self::request_for(p, slot.page, slot.area, slot.part) else {
+            let Some(request) = Self::request_for(p, slot.page, slot.render_area(), slot.part) else {
                 continue; // minimised
             };
             let part = slot.part;
@@ -1930,13 +1972,13 @@ impl App {
                 || g.windows.iter().any(|w| w.textures.iter().any(|((r, _), _)| r.doc == p.doc && r.page == page))
         };
         for (_, slot) in shown_slots() {
-            let sharp = Self::request_for(p, slot.page, slot.area, slot.part);
+            let sharp = Self::request_for(p, slot.page, slot.render_area(), slot.part);
             if !have_any(slot.page) && sharp.is_some_and(|r| !self.pages.contains(&r)) {
                 add(Self::placeholder_for(p, slot.page, slot.area, slot.part));
             }
         }
         for (_, slot) in shown_slots() {
-            add(Self::request_for(p, slot.page, slot.area, slot.part));
+            add(Self::request_for(p, slot.page, slot.render_area(), slot.part));
         }
         if self.presenting {
             let count = p.nav.page_count();
@@ -2021,7 +2063,7 @@ impl App {
             let fits = w
                 .slots
                 .iter()
-                .find(|slot| Self::request_for(p, request.page, slot.area, slot.part) == Some(request))
+                .find(|slot| Self::request_for(p, request.page, slot.render_area(), slot.part) == Some(request))
                 .map(|slot| slot.part);
             let needed_now = w.slots.iter().any(|slot| slot.page == request.page);
             if let Some(part) = fits
@@ -2166,6 +2208,10 @@ render: last {:.0} ms, average {:.0} ms ({} pages)",
         }
         self.preparing = false;
         log::info!("Prepare mode closed");
+        if self.prepare_sizes_unsaved {
+            self.prepare_sizes_unsaved = false;
+            self.save_settings();
+        }
         if let Some(p) = self.presentation.as_mut() {
             p.save_notes();
         }
@@ -2448,6 +2494,7 @@ render: last {:.0} ms, average {:.0} ms ({} pages)",
             self.prepare_slide = slide;
             self.prepare_step = None;
             self.prepare_scroll = scroll;
+            self.prepare_zoom = prepare::SlideZoom::default();
         }
         if let Some(g) = self.graphics.as_ref() {
             g.redraw_all();
@@ -2669,13 +2716,14 @@ render: last {:.0} ms, average {:.0} ms ({} pages)",
                     shown.as_ref().map(|s| SlideDraw {
                         texture: &s.texture,
                         area: slot.area,
+                        crop: slot.crop,
                     })
                 })
                 .collect()
         };
         let (pass, egui) = (&w.slide_pass, &mut w.egui);
         w.surface.draw_frame(gpu, |encoder, views| {
-            pass.draw(encoder, &views.slide, background, &slides);
+            pass.draw(&gpu.queue, encoder, &views.slide, background, &slides);
             if let (Some(egui), Some(frame)) = (egui.as_mut(), egui_frame) {
                 egui.paint(gpu, encoder, &views.ui, frame);
             }
@@ -2871,6 +2919,7 @@ render: last {:.0} ms, average {:.0} ms ({} pages)",
         };
         let mut prepare_action = None;
         let mut prepare_layout: Option<prepare::Layout> = None;
+        let mut prepare_pointer_down = false;
         let mut prepare_changed = false;
         let next_preview = self.settings.next_preview;
         let next_page = self
@@ -3011,11 +3060,15 @@ render: last {:.0} ms, average {:.0} ms ({} pages)",
                         orphans: &info.orphans,
                         orphans_open: self.prepare_orphans,
                         confirm_delete: self.prepare_delete,
+                        zoom: self.prepare_zoom,
+                        split: self.settings.prepare_split,
+                        list_width: self.settings.prepare_list_width,
                     },
                     &mut prepare_text,
                 );
                 prepare_action = a;
                 prepare_layout = Some(l);
+                prepare_pointer_down = ctx.input(|i| i.pointer.any_down());
                 prepare_changed = changed;
             } else {
                 let (a, rect) = start::show(
@@ -3075,7 +3128,7 @@ render: last {:.0} ms, average {:.0} ms ({} pages)",
                 if let (Some(page), Some(rect)) = (page, rect)
                     && let Some(area) = presenter::to_pixels(rect, ppp, size)
                 {
-                    w.slots.push(Slot { page, part, next, area });
+                    w.slots.push(Slot::new(page, part, next, area));
                 }
             }
         }
@@ -3087,14 +3140,16 @@ render: last {:.0} ms, average {:.0} ms ({} pages)",
             let part = p.slide_part();
             let large = prepare_info.as_ref().map_or(0, |i| i.page);
             let thumbs = l.thumbs.iter().map(|&(slide, rect)| (p.slide_page(slide), rect));
-            for (page, rect) in std::iter::once((large, l.slide)).chain(thumbs) {
+            for (k, (page, rect)) in std::iter::once((large, l.slide)).chain(thumbs).enumerate() {
                 if let Some(area) = presenter::to_pixels(rect, ppp, size) {
-                    w.slots.push(Slot {
-                        page,
-                        part,
-                        next: false,
-                        area,
-                    });
+                    let mut slot = Slot::new(page, part, false, area);
+                    if k == 0 && l.zoom.is_zoomed() {
+                        // The large slide under the magnifier.
+                        let (x, y, s) = l.zoom.crop();
+                        slot.crop = Crop { x, y, width: s, height: s };
+                        slot.zoom = l.zoom.factor;
+                    }
+                    w.slots.push(slot);
                 }
             }
         }
@@ -3105,12 +3160,7 @@ render: last {:.0} ms, average {:.0} ms ({} pages)",
                 presenter::to_pixels(rect, egui_frame.pixels_per_point(), (size.width, size.height))
             {
                 // The start screen shows the whole page (with notes, if any).
-                w.slots.push(Slot {
-                    page: start_page,
-                    part: Part::Whole,
-                    next: false,
-                    area,
-                });
+                w.slots.push(Slot::new(start_page, Part::Whole, false, area));
             }
         }
         let window = w.surface.window.clone();
@@ -3126,6 +3176,30 @@ render: last {:.0} ms, average {:.0} ms ({} pages)",
         }
         self.start_options = start_options;
         self.talk_dialog = talk_dialog;
+        if let Some(l) = prepare_layout.as_ref() {
+            if l.zoom != self.prepare_zoom {
+                self.prepare_zoom = l.zoom;
+                window.request_redraw();
+            }
+            // Dragged sizes are used at once and saved once the mouse button is up.
+            let moved = (l.split - self.settings.prepare_split).abs() > 0.001
+                || (l.list_width - self.settings.prepare_list_width).abs() > 0.5;
+            if moved {
+                self.settings.prepare_split = l.split;
+                self.settings.prepare_list_width = l.list_width;
+                self.prepare_sizes_unsaved = true;
+                window.request_redraw();
+            }
+            if self.prepare_sizes_unsaved && !prepare_pointer_down {
+                self.prepare_sizes_unsaved = false;
+                log::info!(
+                    "Prepare mode sizes: slide {:.0} % of the height, list {:.0} pt",
+                    self.settings.prepare_split * 100.0,
+                    self.settings.prepare_list_width
+                );
+                self.save_settings();
+            }
+        }
         if prepare_changed && let Some(info) = prepare_info.as_ref() {
             self.store_note(&info.label, info.step, info.page, &prepare_text);
         }

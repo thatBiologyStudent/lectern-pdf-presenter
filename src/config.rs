@@ -54,6 +54,10 @@ pub struct Settings {
     pub warn_last_minutes: u32,
     /// macOS: fullscreen without the Spaces animation (`set_simple_fullscreen`).
     pub macos_instant_fullscreen: bool,
+    /// Prepare mode: the share of the height for the slide, and the thumbnail list's
+    /// width (points); both dragged by the user.
+    pub prepare_split: f32,
+    pub prepare_list_width: f32,
     /// Options per PDF (full path → options).
     pub pdfs: BTreeMap<String, PdfOptions>,
 }
@@ -71,6 +75,8 @@ impl Default for Settings {
             warn_soon_minutes: DEFAULT_WARN_SOON,
             warn_last_minutes: DEFAULT_WARN_LAST,
             macos_instant_fullscreen: true,
+            prepare_split: crate::ui::prepare::DEFAULT_SPLIT,
+            prepare_list_width: crate::ui::prepare::DEFAULT_LIST_WIDTH,
             pdfs: BTreeMap::new(),
         }
     }
@@ -132,6 +138,17 @@ impl Settings {
         self.hide_cursor_seconds = self.hide_cursor_seconds.min(*HIDE_CURSOR_RANGE.end());
         self.warn_soon_minutes = self.warn_soon_minutes.min(*WARN_RANGE.end());
         self.warn_last_minutes = self.warn_last_minutes.min(*WARN_RANGE.end());
+        let (split, width) = (crate::ui::prepare::SPLIT_RANGE, crate::ui::prepare::LIST_WIDTH_RANGE);
+        self.prepare_split = if self.prepare_split.is_finite() {
+            self.prepare_split.clamp(*split.start(), *split.end())
+        } else {
+            crate::ui::prepare::DEFAULT_SPLIT
+        };
+        self.prepare_list_width = if self.prepare_list_width.is_finite() {
+            self.prepare_list_width.clamp(*width.start(), *width.end())
+        } else {
+            crate::ui::prepare::DEFAULT_LIST_WIDTH
+        };
     }
 
     /// Where the settings live (`None` if the OS has no config directory for us). The

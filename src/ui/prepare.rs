@@ -23,10 +23,93 @@
 //!
 //! The slides themselves are drawn by the slide pass under the UI; this module only says
 //! where (thumbnails only when fully visible in the list, so they never spill over it).
+//!
+//! The thumbnail list is resizable (drag its edge), and so is the split between the slide
+//! and the notes (drag the line between them); both are remembered. The large slide has a
+//! magnifier: Ctrl + mouse wheel zooms in around the pointer, dragging moves the view,
+//! a double-click shows the whole slide again ([`SlideZoom`]; rendered sharp at the zoom).
+//! The note's text field scrolls, following the cursor.
 
 use egui::text::{CCursor, CCursorRange};
 
 use crate::notes::markdown::{self, Tool};
+
+/// The magnifier on Prepare mode's large slide.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlideZoom {
+    /// 1 = the whole slide, up to [`SlideZoom::MAX`].
+    pub factor: f32,
+    /// The point of the slide in the middle of the view, as fractions (0 to 1) of its
+    /// width and height.
+    pub center: egui::Pos2,
+}
+
+impl Default for SlideZoom {
+    fn default() -> Self {
+        Self {
+            factor: 1.0,
+            center: egui::pos2(0.5, 0.5),
+        }
+    }
+}
+
+impl SlideZoom {
+    pub const MAX: f32 = 4.0;
+
+    pub fn is_zoomed(self) -> bool {
+        self.factor > 1.001
+    }
+
+    /// The part of the slide shown: left, top and size (the same across and down), as
+    /// fractions of the slide.
+    pub fn crop(self) -> (f32, f32, f32) {
+        let size = 1.0 / self.factor;
+        (self.center.x - size / 2.0, self.center.y - size / 2.0, size)
+    }
+
+    /// Zoomed by `by`, keeping the point of the slide under `at` (fractions of the view)
+    /// where it is.
+    pub fn zoomed(self, by: f32, at: egui::Pos2) -> Self {
+        let factor = (self.factor * by).clamp(1.0, Self::MAX);
+        let (left, top, size) = self.crop();
+        let point = egui::pos2(left + at.x * size, top + at.y * size);
+        let new_size = 1.0 / factor;
+        Self {
+            factor,
+            center: egui::pos2(
+                point.x + (0.5 - at.x) * new_size,
+                point.y + (0.5 - at.y) * new_size,
+            ),
+        }
+        .clamped()
+    }
+
+    /// Moved with the mouse by `by` (fractions of the view): the slide follows the pointer.
+    pub fn moved(self, by: egui::Vec2) -> Self {
+        Self {
+            center: self.center - by / self.factor,
+            ..self
+        }
+        .clamped()
+    }
+
+    /// The view kept inside the slide.
+    fn clamped(self) -> Self {
+        let half = 0.5 / self.factor;
+        Self {
+            center: egui::pos2(self.center.x.clamp(half, 1.0 - half), self.center.y.clamp(half, 1.0 - half)),
+            ..self
+        }
+    }
+}
+
+/// The share of the height the large slide takes at most (the rest is for the notes),
+/// and its limits when dragging the line between them.
+pub const DEFAULT_SPLIT: f32 = 0.55;
+pub const SPLIT_RANGE: std::ops::RangeInclusive<f32> = 0.15..=0.85;
+/// Width of the thumbnail list (points), and its limits when dragging its edge.
+pub const DEFAULT_LIST_WIDTH: f32 = 230.0;
+pub const LIST_WIDTH_RANGE: std::ops::RangeInclusive<f32> = 120.0..=600.0;
 
 /// What Prepare mode shows.
 pub struct View<'a> {
@@ -63,6 +146,10 @@ pub struct View<'a> {
     pub orphans: &'a [Orphan],
     pub orphans_open: bool,
     pub confirm_delete: Option<usize>,
+    /// The magnifier, the slide / notes split and the list width (see the module docs).
+    pub zoom: SlideZoom,
+    pub split: f32,
+    pub list_width: f32,
 }
 
 /// A note whose slide is no longer in the PDF.
@@ -92,14 +179,17 @@ pub enum PrepareAction {
     Delete(Option<usize>),
 }
 
-/// Where the slides go (points).
+/// Where the slides go (points), and the magnifier, split and list width after this
+/// frame's dragging.
 pub struct Layout {
     pub slide: egui::Rect,
     /// Fully visible thumbnails: slide index and rectangle.
     pub thumbs: Vec<(u16, egui::Rect)>,
+    pub zoom: SlideZoom,
+    pub split: f32,
+    pub list_width: f32,
 }
 
-const LIST_WIDTH: f32 = 230.0;
 const LABEL_HEIGHT: f32 = 18.0;
 const ROW_GAP: f32 = 10.0;
 const DIM: egui::Color32 = egui::Color32::from_gray(150);
@@ -122,12 +212,16 @@ pub fn show(ctx: &egui::Context, view: &View, text: &mut String) -> (Option<Prep
     let mut layout = Layout {
         slide: egui::Rect::NOTHING,
         thumbs: Vec::new(),
+        zoom: view.zoom,
+        split: view.split,
+        list_width: view.list_width,
     };
     let mut changed = false;
     ctx.root_ui(|root| {
-        egui::Panel::left("prepare_list")
-            .resizable(false)
-            .exact_size(LIST_WIDTH)
+        let list = egui::Panel::left("prepare_list")
+            .resizable(true)
+            .default_size(view.list_width)
+            .size_range(LIST_WIDTH_RANGE)
             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 12)))
             .show(root, |ui| {
                 let width = ui.available_width();
@@ -178,6 +272,7 @@ pub fn show(ctx: &egui::Context, view: &View, text: &mut String) -> (Option<Prep
                     }
                 });
             });
+        layout.list_width = list.response.rect.width();
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().inner_margin(16))
@@ -209,9 +304,9 @@ pub fn show(ctx: &egui::Context, view: &View, text: &mut String) -> (Option<Prep
                 });
                 ui.add_space(10.0);
 
-                // The selected slide, centred, at most a bit more than half the height.
+                // The selected slide, centred, at most `split` of the height.
                 let avail = ui.available_rect_before_wrap();
-                let height = (avail.width() * view.aspect).min(avail.height() * 0.55).max(1.0);
+                let height = (avail.width() * view.aspect).min(avail.height() * view.split).max(1.0);
                 let width = height / view.aspect.max(0.01);
                 let slide = egui::Rect::from_min_size(
                     egui::pos2(avail.center().x - width / 2.0, avail.top()),
@@ -219,8 +314,31 @@ pub fn show(ctx: &egui::Context, view: &View, text: &mut String) -> (Option<Prep
                 );
                 ui.allocate_rect(egui::Rect::from_min_max(avail.min, egui::pos2(avail.max.x, slide.bottom())), egui::Sense::hover());
                 layout.slide = slide;
+                layout.zoom = magnifier(ui, slide, view.zoom);
 
-                ui.add_space(12.0);
+                // The line between the slide and the notes: drag it to share the height.
+                let handle = egui::Rect::from_min_size(
+                    egui::pos2(avail.left(), slide.bottom() + 2.0),
+                    egui::vec2(avail.width(), 10.0),
+                );
+                let drag = ui
+                    .interact(handle, ui.scope_id().with("prepare_split"), egui::Sense::drag())
+                    .on_hover_cursor(egui::CursorIcon::ResizeVertical)
+                    .on_hover_text("Drag: more room for the slide or for the notes");
+                if drag.dragged()
+                    && let Some(pointer) = drag.interact_pointer_pos()
+                {
+                    layout.split = ((pointer.y - avail.top()) / avail.height().max(1.0))
+                        .clamp(*SPLIT_RANGE.start(), *SPLIT_RANGE.end());
+                }
+                let line = if drag.hovered() || drag.dragged() { 140 } else { 60 };
+                ui.painter().hline(
+                    handle.x_range().shrink(avail.width() * 0.3),
+                    handle.center().y,
+                    egui::Stroke::new(2.0, egui::Color32::from_gray(line)),
+                );
+                ui.allocate_rect(handle, egui::Sense::hover());
+                ui.add_space(4.0);
                 if view.steps > 1 {
                     // Slides with overlays: the note for all steps, or one step's own note.
                     ui.horizontal(|ui| {
@@ -332,17 +450,29 @@ pub fn show(ctx: &egui::Context, view: &View, text: &mut String) -> (Option<Prep
                         state.store(ui.ctx(), id);
                         changed = true;
                     }
-                    let edit = egui::TextEdit::multiline(text)
-                        .id(id)
-                        .font(egui::FontId::proportional(view.notes_font))
-                        .hint_text("What to say on this slide …  (Markdown: **bold**, *italic*, - list)")
-                        .desired_width(f32::INFINITY)
-                        .margin(egui::Margin::same(10));
-                    let response = ui.add_sized(size, edit);
-                    if view.focus_note || tool.is_some() {
-                        response.request_focus();
-                    }
-                    changed |= response.changed();
+                    // In a scroll area that follows the cursor (egui's text field scrolls
+                    // its cursor into view), so long notes never go out of sight.
+                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
+                    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    egui::ScrollArea::vertical()
+                        .id_salt(("prepare_note_scroll", view.label, view.step))
+                        .auto_shrink([false, false])
+                        .show(&mut inner, |ui| {
+                            let rows = ((rect.height() - 20.0) / (view.notes_font * 1.3)).max(3.0) as usize;
+                            let edit = egui::TextEdit::multiline(text)
+                                .id(id)
+                                .font(egui::FontId::proportional(view.notes_font))
+                                .hint_text("What to say on this slide …  (Markdown: **bold**, *italic*, - list)")
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(rows)
+                                .margin(egui::Margin::same(10));
+                            let response = ui.add(edit);
+                            if view.focus_note || tool.is_some() {
+                                response.request_focus();
+                            }
+                            changed |= response.changed();
+                        });
                 }
             });
         if view.orphans_open && !view.orphans.is_empty() {
@@ -405,4 +535,101 @@ pub fn show(ctx: &egui::Context, view: &View, text: &mut String) -> (Option<Prep
         }
     });
     (action, layout, changed)
+}
+
+/// The magnifier on the large slide: Ctrl + mouse wheel zooms around the pointer, dragging
+/// moves the view, a double-click shows the whole slide. Returns the new zoom.
+fn magnifier(ui: &mut egui::Ui, slide: egui::Rect, zoom: SlideZoom) -> SlideZoom {
+    let mut zoom = zoom;
+    let response = ui.interact(slide, ui.scope_id().with("prepare_magnifier"), egui::Sense::click_and_drag());
+    if let Some(pointer) = response.hover_pos() {
+        let by = ui.input(|i| i.zoom_delta());
+        if (by - 1.0).abs() > f32::EPSILON {
+            let at = ((pointer - slide.min) / slide.size()).to_pos2();
+            zoom = zoom.zoomed(by, at);
+        }
+    }
+    if response.dragged() && zoom.is_zoomed() {
+        zoom = zoom.moved(response.drag_delta() / slide.size());
+    }
+    if response.double_clicked() {
+        zoom = SlideZoom::default();
+    }
+    let dragged = response.dragged();
+    let response = if zoom.is_zoomed() {
+        response.on_hover_cursor(if dragged {
+            egui::CursorIcon::Grabbing
+        } else {
+            egui::CursorIcon::Grab
+        })
+    } else {
+        response
+    };
+    let hovered = response.hovered() || response.contains_pointer();
+    response.on_hover_text("Ctrl + mouse wheel: zoom in.  Drag: move.  Double-click: the whole slide.");
+    // A small bar in the corner (while the pointer is on the slide, or zoomed in):
+    // − 150 % +, for touchpads and for whoever doesn't know Ctrl + wheel.
+    let bar = egui::Rect::from_min_size(slide.right_bottom() - egui::vec2(132.0, 34.0), egui::vec2(126.0, 28.0));
+    let over_bar = ui.rect_contains_pointer(bar);
+    if zoom.is_zoomed() || hovered || over_bar {
+        ui.painter().rect_filled(bar, 6.0, egui::Color32::from_black_alpha(190));
+        let third = bar.width() / 3.0;
+        let cell = |k: f32| egui::Rect::from_min_size(bar.min + egui::vec2(third * k, 0.0), egui::vec2(third, bar.height()));
+        let button = |text: &str| egui::Button::new(egui::RichText::new(text).size(16.0).color(egui::Color32::WHITE)).frame(false);
+        let centre = egui::pos2(0.5, 0.5);
+        if ui.put(cell(0.0).shrink(2.0), button("−")).on_hover_text("Zoom out").clicked() {
+            zoom = zoom.zoomed(1.0 / 1.5, centre);
+        }
+        ui.painter().text(
+            cell(1.0).center(),
+            egui::Align2::CENTER_CENTER,
+            format!("{:.0} %", zoom.factor * 100.0),
+            egui::FontId::proportional(13.0),
+            egui::Color32::WHITE,
+        );
+        if ui.put(cell(2.0).shrink(2.0), button("+")).on_hover_text("Zoom in").clicked() {
+            zoom = zoom.zoomed(1.5, centre);
+        }
+    }
+    zoom
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: egui::Pos2, b: egui::Pos2) -> bool {
+        (a - b).length() < 1e-4
+    }
+
+    #[test]
+    fn magnifier_zooms_around_the_pointer() {
+        let whole = SlideZoom::default();
+        assert!(!whole.is_zoomed());
+        assert_eq!(whole.crop(), (0.0, 0.0, 1.0));
+        // Zoom 2x with the pointer at the top left quarter point: that point stays put.
+        let z = whole.zoomed(2.0, egui::pos2(0.25, 0.25));
+        assert!(z.is_zoomed());
+        let (left, top, size) = z.crop();
+        assert!((size - 0.5).abs() < 1e-6);
+        assert!(close(egui::pos2(left + 0.25 * size, top + 0.25 * size), egui::pos2(0.25, 0.25)));
+        // Never past the edges or the limits.
+        let corner = whole.zoomed(2.0, egui::pos2(0.0, 0.0));
+        assert_eq!(corner.crop().0, 0.0);
+        assert_eq!(whole.zoomed(100.0, egui::pos2(0.5, 0.5)).factor, SlideZoom::MAX);
+        assert_eq!(z.zoomed(0.01, egui::pos2(0.5, 0.5)), SlideZoom { factor: 1.0, center: egui::pos2(0.5, 0.5) });
+    }
+
+    #[test]
+    fn magnifier_moves_with_the_mouse() {
+        let z = SlideZoom::default().zoomed(2.0, egui::pos2(0.5, 0.5));
+        // Dragging right by a quarter of the view shows more of the left.
+        let moved = z.moved(egui::vec2(0.25, 0.0));
+        assert!(close(moved.center, egui::pos2(0.375, 0.5)));
+        // Not past the edge.
+        let far = z.moved(egui::vec2(5.0, -5.0));
+        assert!(close(far.center, egui::pos2(0.25, 0.75)));
+        // Whole slide: nothing to move.
+        assert_eq!(SlideZoom::default().moved(egui::vec2(0.3, 0.3)), SlideZoom::default());
+    }
 }
