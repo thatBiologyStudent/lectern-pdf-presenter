@@ -65,6 +65,7 @@ Lectern replaces tools like `pdfpc` with a lightweight native GPU-rendered prese
 - **Blank / White / Freeze:** `B`/`.` blacks out the projector, `W`/`,` whites it out, and `F` freezes the audience screen while you browse ahead.
 - **Clicker-friendly:** Navigation works regardless of whether the Presenter or Audience window has focus. Pressing a clicker next/prev key while the "End the talk?" confirmation is open dismisses the prompt and turns the page instead of ending the talk.
 - **Rehearsal mode & Settings:** Practice on a single monitor with a toggleable slides window, and customize notes size, next-preview mode (next page vs. next logical slide), default Beamer notes layout, warning thresholds, and pointer hide delay (`Ctrl+,`).
+- **Resizable presenter view:** Drag the line between the Next preview and the notes to give your notes more room (in a talk and in a rehearsal); Lectern remembers it.
 
 ## Installation
 

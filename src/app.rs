@@ -730,6 +730,8 @@ pub struct App {
     prepare_zoom: prepare::SlideZoom,
     /// The slide / notes split or the list width was dragged and isn't saved yet.
     prepare_sizes_unsaved: bool,
+    /// The presenter view's Next / Notes split was dragged and isn't saved yet.
+    presenter_sizes_unsaved: bool,
     /// When to look at the notes file after the watcher reported a change.
     notes_check_at: Option<Instant>,
     /// When to look at the PDF after the watcher reported a change (hot reload), and how
@@ -848,6 +850,7 @@ impl App {
             prepare_delete: None,
             prepare_zoom: prepare::SlideZoom::default(),
             prepare_sizes_unsaved: false,
+            presenter_sizes_unsaved: false,
             notes_check_at: None,
             pdf_check_at: None,
             pdf_retries: 0,
@@ -2919,7 +2922,7 @@ render: last {:.0} ms, average {:.0} ms ({} pages)",
         };
         let mut prepare_action = None;
         let mut prepare_layout: Option<prepare::Layout> = None;
-        let mut prepare_pointer_down = false;
+        let mut pointer_down = false;
         let mut prepare_changed = false;
         let next_preview = self.settings.next_preview;
         let next_page = self
@@ -2969,6 +2972,7 @@ render: last {:.0} ms, average {:.0} ms ({} pages)",
             (None, None, false, None);
         let mut key_help_closed = false;
         let mut layout: Option<presenter::Layout> = None;
+        let mut next_share = None;
         let egui_frame = egui.run(gpu, &w.surface.window, |ctx| {
             if presenting {
                 if let Some((current, count)) = page {
@@ -3014,6 +3018,7 @@ render: last {:.0} ms, average {:.0} ms ({} pages)",
                                 next_is_slide: next_preview == NextPreview::Slide,
                             }),
                             rehearsal,
+                            next_share: self.settings.presenter_next_share,
                         },
                         &mut edit_text,
                     );
@@ -3021,6 +3026,7 @@ render: last {:.0} ms, average {:.0} ms ({} pages)",
                     nav = clicked;
                     edit_changed = areas.note_changed;
                     layout = Some(areas);
+                    pointer_down = ctx.input(|i| i.pointer.any_down());
                 }
                 if let Some(text) = debug_text.as_deref() {
                     presenter::debug_overlay(ctx, text);
@@ -3068,7 +3074,7 @@ render: last {:.0} ms, average {:.0} ms ({} pages)",
                 );
                 prepare_action = a;
                 prepare_layout = Some(l);
-                prepare_pointer_down = ctx.input(|i| i.pointer.any_down());
+                pointer_down = ctx.input(|i| i.pointer.any_down());
                 prepare_changed = changed;
             } else {
                 let (a, rect) = start::show(
@@ -3110,6 +3116,7 @@ render: last {:.0} ms, average {:.0} ms ({} pages)",
         // The presenter view decides where the current and next slide go.
         w.slots.clear();
         if let (Some(layout), Some((current, _))) = (layout, page) {
+            next_share = Some(layout.next_share);
             let ppp = egui_frame.pixels_per_point();
             let size = w.surface.size();
             let size = (size.width, size.height);
@@ -3190,13 +3197,26 @@ render: last {:.0} ms, average {:.0} ms ({} pages)",
                 self.prepare_sizes_unsaved = true;
                 window.request_redraw();
             }
-            if self.prepare_sizes_unsaved && !prepare_pointer_down {
+            if self.prepare_sizes_unsaved && !pointer_down {
                 self.prepare_sizes_unsaved = false;
                 log::info!(
                     "Prepare mode sizes: slide {:.0} % of the height, list {:.0} pt",
                     self.settings.prepare_split * 100.0,
                     self.settings.prepare_list_width
                 );
+                self.save_settings();
+            }
+        }
+        if let Some(share) = next_share {
+            // As in Prepare mode: used at once, saved once the mouse button is up.
+            if (share - self.settings.presenter_next_share).abs() > 0.001 {
+                self.settings.presenter_next_share = share;
+                self.presenter_sizes_unsaved = true;
+                window.request_redraw();
+            }
+            if self.presenter_sizes_unsaved && !pointer_down {
+                self.presenter_sizes_unsaved = false;
+                log::info!("Next preview: at most {:.0} % of the side panel", share * 100.0);
                 self.save_settings();
             }
         }

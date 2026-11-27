@@ -58,6 +58,9 @@ pub struct Settings {
     /// width (points); both dragged by the user.
     pub prepare_split: f32,
     pub prepare_list_width: f32,
+    /// Presenter view: the most of the side panel's height the Next preview may take
+    /// (the notes get the rest); dragged by the user.
+    pub presenter_next_share: f32,
     /// Options per PDF (full path → options).
     pub pdfs: BTreeMap<String, PdfOptions>,
 }
@@ -77,6 +80,7 @@ impl Default for Settings {
             macos_instant_fullscreen: true,
             prepare_split: crate::ui::prepare::DEFAULT_SPLIT,
             prepare_list_width: crate::ui::prepare::DEFAULT_LIST_WIDTH,
+            presenter_next_share: crate::ui::presenter::DEFAULT_NEXT_SHARE,
             pdfs: BTreeMap::new(),
         }
     }
@@ -148,6 +152,12 @@ impl Settings {
             self.prepare_list_width.clamp(*width.start(), *width.end())
         } else {
             crate::ui::prepare::DEFAULT_LIST_WIDTH
+        };
+        let next = crate::ui::presenter::NEXT_SHARE_RANGE;
+        self.presenter_next_share = if self.presenter_next_share.is_finite() {
+            self.presenter_next_share.clamp(*next.start(), *next.end())
+        } else {
+            crate::ui::presenter::DEFAULT_NEXT_SHARE
         };
     }
 

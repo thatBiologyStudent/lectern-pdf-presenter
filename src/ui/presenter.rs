@@ -92,6 +92,8 @@ pub struct View<'a> {
     pub menu: Option<MenuView<'a>>,
     /// Rehearsal: no beamer (a tag instead of "Audience sees this page").
     pub rehearsal: bool,
+    /// The most of the side panel's height the Next preview takes (dragged, saved).
+    pub next_share: f32,
 }
 
 /// A talk with a set length: how urgent the countdown is, and the times for its tooltip.
@@ -131,7 +133,13 @@ pub struct Layout {
     pub notes: Option<egui::Rect>,
     /// The note's text was edited this frame.
     pub note_changed: bool,
+    /// `View::next_share`, changed while the line between Next and Notes is dragged.
+    pub next_share: f32,
 }
+
+/// Default and range of `View::next_share` (half the side panel, as before step 55).
+pub const DEFAULT_NEXT_SHARE: f32 = 0.5;
+pub const NEXT_SHARE_RANGE: std::ops::RangeInclusive<f32> = 0.1..=0.8;
 
 /// The button next to "NOTES": lock (real talk), pencil, or "Done". Not focusable, so
 /// typing goes on in the note after a click.
@@ -208,6 +216,7 @@ pub fn show(ctx: &egui::Context, view: &View, text: &mut String) -> (Option<Nav>
         next: None,
         notes: None,
         note_changed: false,
+        next_share: view.next_share,
     };
     ctx.root_ui(|root| {
         let total_width = root.available_width();
@@ -257,7 +266,8 @@ pub fn show(ctx: &egui::Context, view: &View, text: &mut String) -> (Option<Nav>
                 ui.add_space(4.0);
                 let width = ui.available_width();
                 let aspect = view.next_aspect.unwrap_or(9.0 / 16.0);
-                let height = (width * aspect).min(ui.available_height() * 0.5).max(1.0);
+                let (top, room) = (ui.cursor().top(), ui.available_height().max(1.0));
+                let height = (width * aspect).min(room * view.next_share).max(1.0);
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
                 if view.next_aspect.is_some() {
                     layout.next = Some(rect);
@@ -277,6 +287,29 @@ pub fn show(ctx: &egui::Context, view: &View, text: &mut String) -> (Option<Nav>
                     );
                 }
 
+                // The line between Next and Notes: drag for a smaller preview and more
+                // room for the notes (or back). The preview never grows past the panel's
+                // width, so the drag stops there.
+                let handle = egui::Rect::from_min_size(
+                    egui::pos2(rect.left(), rect.bottom() + 2.0),
+                    egui::vec2(width, 10.0),
+                );
+                let drag = ui
+                    .interact(handle, ui.scope_id().with("next_notes_split"), egui::Sense::drag())
+                    .on_hover_cursor(egui::CursorIcon::ResizeVertical)
+                    .on_hover_text("Drag: a smaller Next preview and more room for the notes");
+                if drag.dragged()
+                    && let Some(pointer) = drag.interact_pointer_pos()
+                {
+                    let most = (width * aspect / room).clamp(*NEXT_SHARE_RANGE.start(), *NEXT_SHARE_RANGE.end());
+                    layout.next_share = ((pointer.y - top) / room).clamp(*NEXT_SHARE_RANGE.start(), most);
+                }
+                let line = if drag.hovered() || drag.dragged() { 140 } else { 60 };
+                ui.painter().hline(
+                    handle.x_range().shrink(width * 0.3),
+                    handle.center().y,
+                    egui::Stroke::new(2.0, egui::Color32::from_gray(line)),
+                );
                 ui.add_space(14.0);
                 let editing = matches!(view.notes_edit, NotesEdit::On { .. });
                 ui.horizontal(|ui| {
