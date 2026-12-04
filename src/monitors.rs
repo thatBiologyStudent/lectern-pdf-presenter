@@ -7,8 +7,10 @@
 use winit::monitor::MonitorHandle;
 use winit::window::Window;
 
-/// What the app knows about one monitor. Positions and sizes are physical pixels in the
-/// desktop's coordinate space (the same numbers as in the OS display settings).
+/// What the app knows about one monitor. `position` and `size` are winit's physical
+/// pixels. On Windows and X11 these share one desktop coordinate space; on macOS each
+/// monitor's are its own points times its own scale, so a 2× Retina panel and a 1× beamer
+/// don't fit together. Use [`MonitorInfo::desktop_rect`] to lay out or place windows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MonitorInfo {
     /// Human-readable name: the monitor's own name from its EDID ("DELL U2419H"),
@@ -19,6 +21,9 @@ pub struct MonitorInfo {
     pub position: (i32, i32),
     pub size: (u32, u32),
     pub scale_factor: f64,
+    /// Divides `position` and `size` into the desktop's common units: 1 on Windows / Linux,
+    /// `scale_factor` on macOS (points).
+    pub desktop_scale: f64,
     pub refresh_hz: Option<f32>,
     pub primary: bool,
     /// A laptop's own panel (never the default beamer).
@@ -32,6 +37,40 @@ impl MonitorInfo {
     /// Two identical monitors at the same resolution share a key; the first one wins.
     pub fn key(&self) -> String {
         format!("{} {}x{}", self.name, self.size.0, self.size.1)
+    }
+
+    /// The monitor's area (x, y, width, height) in the units windows are placed with: one
+    /// coordinate space for all monitors (physical pixels; points on macOS). Pass the
+    /// numbers to [`desktop_position`] / [`desktop_size`].
+    pub fn desktop_rect(&self) -> (f64, f64, f64, f64) {
+        let s = if self.desktop_scale > 0.0 { self.desktop_scale } else { 1.0 };
+        (
+            f64::from(self.position.0) / s,
+            f64::from(self.position.1) / s,
+            f64::from(self.size.0) / s,
+            f64::from(self.size.1) / s,
+        )
+    }
+}
+
+/// A window position in desktop units (see [`MonitorInfo::desktop_rect`]). On macOS a
+/// logical position: winit would otherwise convert physical pixels with the *window's*
+/// scale factor, putting a window meant for a 1× beamer next to a Retina panel onto the
+/// panel (the v0.1.2 "slides never appeared" bug).
+pub fn desktop_position(x: f64, y: f64) -> winit::dpi::Position {
+    if cfg!(target_os = "macos") {
+        winit::dpi::LogicalPosition::new(x, y).into()
+    } else {
+        winit::dpi::PhysicalPosition::new(x.round() as i32, y.round() as i32).into()
+    }
+}
+
+/// A window size in desktop units (see [`desktop_position`]).
+pub fn desktop_size(width: f64, height: f64) -> winit::dpi::Size {
+    if cfg!(target_os = "macos") {
+        winit::dpi::LogicalSize::new(width, height).into()
+    } else {
+        winit::dpi::PhysicalSize::new(width.round().max(1.0) as u32, height.round().max(1.0) as u32).into()
     }
 }
 
@@ -66,6 +105,7 @@ pub fn list(window: &Window) -> Vec<Monitor> {
                     position: (position.x, position.y),
                     size: (size.width, size.height),
                     scale_factor: handle.scale_factor(),
+                    desktop_scale: if cfg!(target_os = "macos") { handle.scale_factor() } else { 1.0 },
                     refresh_hz: handle.refresh_rate_millihertz().map(|mhz| mhz as f32 / 1000.0),
                     primary: primary.as_ref() == Some(&handle),
                     built_in,
@@ -75,7 +115,11 @@ pub fn list(window: &Window) -> Vec<Monitor> {
             }
         })
         .collect();
-    monitors.sort_by_key(|m| (m.info.position.0, m.info.position.1));
+    monitors.sort_by(|a, b| {
+        let (ax, ay, _, _) = a.info.desktop_rect();
+        let (bx, by, _, _) = b.info.desktop_rect();
+        ax.total_cmp(&bx).then(ay.total_cmp(&by))
+    });
     monitors
 }
 
@@ -331,6 +375,7 @@ mod tests {
             position: (x, 0),
             size: (w, h),
             scale_factor: 1.0,
+            desktop_scale: 1.0,
             refresh_hz: Some(60.0),
             primary,
             built_in,

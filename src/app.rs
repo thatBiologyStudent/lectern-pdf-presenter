@@ -10,7 +10,6 @@ use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, Modifiers, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
-use winit::monitor::MonitorHandle;
 use winit::window::{Fullscreen, Window, WindowId, WindowLevel};
 
 use crate::gpu::egui_layer::{EguiFrame, EguiLayer};
@@ -1268,12 +1267,13 @@ impl App {
         };
 
         if !rehearsal {
+            let target_rect = target.info.desktop_rect();
             let mut attributes = Window::default_attributes()
                 .with_title(format!("Audience — {APP_NAME}"))
                 .with_window_icon(crate::icon::window_icon())
                 .with_decorations(false)
-                .with_position(PhysicalPosition::new(target.info.position.0, target.info.position.1))
-                .with_inner_size(PhysicalSize::new(target.info.size.0, target.info.size.1));
+                .with_position(monitors::desktop_position(target_rect.0, target_rect.1))
+                .with_inner_size(monitors::desktop_size(target_rect.2, target_rect.3));
             if !instant {
                 attributes = attributes.with_fullscreen(Some(Fullscreen::Borderless(Some(target.handle.clone()))));
             }
@@ -1293,7 +1293,7 @@ impl App {
                 }
             };
             if instant {
-                fullscreen_on(&surface.window, &target.handle, true);
+                fullscreen_on(&surface.window, &target, true);
             }
             surface.window.set_cursor_visible(self.settings.hide_cursor_seconds == 0);
             let window = AppWindow::new(&g.gpu, Role::Audience, surface);
@@ -1442,7 +1442,7 @@ impl App {
         for w in &g.windows {
             match w.role {
                 Role::Audience => {
-                    fullscreen_on(w.window(), &a.handle, instant);
+                    fullscreen_on(w.window(), &a, instant);
                     w.window().set_visible(true);
                 }
                 Role::Main if main_on != Some(presenter) && presenter != audience => {
@@ -1484,11 +1484,10 @@ impl App {
             .with_theme(Some(winit::window::Theme::Dark))
             .with_inner_size(PhysicalSize::new(960, 540));
         if let Some(m) = screen.and_then(|s| self.monitors.get(s)) {
-            let (x, y) = m.info.position;
-            let (w, h) = m.info.size;
+            let (x, y, w, h) = m.info.desktop_rect();
             attributes = attributes
-                .with_inner_size(PhysicalSize::new(w / 2, h / 2))
-                .with_position(PhysicalPosition::new(x + i32::try_from(w / 2).unwrap_or(0) - 40, y + 60));
+                .with_inner_size(monitors::desktop_size(w / 2.0, h / 2.0))
+                .with_position(monitors::desktop_position(x + w / 2.0 - 40.0, y + 60.0));
         }
         match event_loop
             .create_window(attributes)
@@ -1567,19 +1566,16 @@ impl App {
             return;
         };
         for (n, m) in self.monitors.iter().enumerate() {
-            let (mw, mh) = m.info.size;
-            let side = (mw.min(mh) / 3).max(120);
+            let (x, y, mw, mh) = m.info.desktop_rect();
+            let side = (mw.min(mh) / 3.0).max(120.0);
             let attributes = Window::default_attributes()
                 .with_title(format!("Screen {} — {APP_NAME}", n + 1))
                 .with_decorations(false)
                 .with_resizable(false)
                 .with_window_level(WindowLevel::AlwaysOnTop)
                 .with_active(false)
-                .with_inner_size(PhysicalSize::new(side, side))
-                .with_position(PhysicalPosition::new(
-                    m.info.position.0 + (mw as i32 - side as i32) / 2,
-                    m.info.position.1 + (mh as i32 - side as i32) / 2,
-                ));
+                .with_inner_size(monitors::desktop_size(side, side))
+                .with_position(monitors::desktop_position(x + (mw - side) / 2.0, y + (mh - side) / 2.0));
             #[cfg(windows)]
             let attributes = {
                 use winit::platform::windows::WindowAttributesExtWindows;
@@ -1689,7 +1685,7 @@ impl App {
             (monitors::Beamer::Here(i), true) => {
                 let m = &self.monitors[i];
                 log::info!("Audience screen {} is back", m.info.name);
-                fullscreen_on(audience.window(), &m.handle, instant);
+                fullscreen_on(audience.window(), m, instant);
                 audience.window().set_visible(true);
                 audience.window().set_cursor_visible(self.settings.hide_cursor_seconds == 0);
                 self.cursor_hide_at = None;
@@ -3813,18 +3809,26 @@ fn style_title_bar(window: &Window) {
 /// "instant fullscreen" (`instant`, settings panel) it is `set_simple_fullscreen` instead:
 /// no Spaces animation and no Space of its own, after moving the window onto the monitor
 /// (simple fullscreen uses the window's current one).
-fn fullscreen_on(window: &Window, monitor: &MonitorHandle, instant: bool) {
+fn fullscreen_on(window: &Window, monitor: &monitors::Monitor, instant: bool) {
     #[cfg(target_os = "macos")]
     if instant {
         use winit::platform::macos::WindowExtMacOS;
         window.set_simple_fullscreen(false);
         window.set_fullscreen(None);
-        window.set_outer_position(monitor.position());
+        // In points: `monitor.handle.position()` is in the monitor's own pixels, which
+        // winit would convert with the window's scale (Retina 2× → half-way onto the panel).
+        let (x, y, _, _) = monitor.info.desktop_rect();
+        window.set_outer_position(monitors::desktop_position(x, y));
         window.set_simple_fullscreen(true);
+        log::info!(
+            "Simple fullscreen on {} (window now on {:?})",
+            monitor.info.name,
+            window.current_monitor().and_then(|m| m.name())
+        );
         return;
     }
     let _ = instant;
-    window.set_fullscreen(Some(Fullscreen::Borderless(Some(monitor.clone()))));
+    window.set_fullscreen(Some(Fullscreen::Borderless(Some(monitor.handle.clone()))));
 }
 
 /// Ends the slides window's fullscreen (either kind, see [`fullscreen_on`]).
@@ -3840,9 +3844,9 @@ fn leave_fullscreen(window: &Window) {
 /// Un-maximises `window`, moves it onto `monitor` and maximises it there (maximising alone
 /// would keep it on its current monitor).
 fn maximise_on(window: &Window, monitor: &monitors::MonitorInfo) {
-    let (x, y) = monitor.position;
+    let (x, y, _, _) = monitor.desktop_rect();
     window.set_maximized(false);
-    window.set_outer_position(PhysicalPosition::new(x + 40, y + 40));
+    window.set_outer_position(monitors::desktop_position(x + 40.0, y + 40.0));
     window.set_maximized(true);
 }
 

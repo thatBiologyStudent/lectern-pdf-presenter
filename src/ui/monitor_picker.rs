@@ -117,12 +117,8 @@ pub fn layout(monitors: &[MonitorInfo], area: egui::Rect) -> Vec<egui::Rect> {
         return Vec::new();
     };
     let corner = |m: &MonitorInfo| {
-        (
-            m.position.0 as f32,
-            m.position.1 as f32,
-            m.position.0 as f32 + m.size.0 as f32,
-            m.position.1 as f32 + m.size.1 as f32,
-        )
+        let (x, y, w, h) = m.desktop_rect();
+        (x as f32, y as f32, (x + w) as f32, (y + h) as f32)
     };
     let mut bounds = corner(first);
     for m in monitors {
@@ -155,6 +151,7 @@ mod tests {
             position: (x, y),
             size: (w, h),
             scale_factor: 1.0,
+            desktop_scale: 1.0,
             refresh_hz: None,
             primary: false,
             built_in: false,
@@ -194,6 +191,22 @@ mod tests {
         assert!(r[1].top() > r[0].top());
         assert!(r[1].right() <= r[0].left() + 0.01);
         assert!(area().expand(0.01).contains_rect(r[0].union(r[1])));
+    }
+
+    #[test]
+    fn mac_retina_and_beamer_sit_side_by_side() {
+        // macOS: winit gives a 2× panel (1440×900 points at 0, 0) as 2880×1800 at 0, 0 and a
+        // 1× beamer right of it as 1920×1080 at 1440, 0: the raw pixels would overlap.
+        let mut retina = monitor(0, 0, 2880, 1800);
+        retina.scale_factor = 2.0;
+        retina.desktop_scale = 2.0;
+        let beamer = monitor(1440, 0, 1920, 1080);
+        assert_eq!(retina.desktop_rect(), (0.0, 0.0, 1440.0, 900.0));
+        let r = layout(&[retina, beamer], area());
+        assert!((r[0].right() - r[1].left()).abs() < 0.01, "{r:?}");
+        let ratio = |r: egui::Rect| r.width() / r.height();
+        assert!((ratio(r[0]) - 1.6).abs() < 0.01);
+        assert!((r[0].height() / r[1].height() - 900.0 / 1080.0).abs() < 0.01);
     }
 
     #[test]
